@@ -1,0 +1,98 @@
+# CLAUDE.md — logira-sdk-csharp
+
+C#/.NET client library for the Logira logging API.
+
+## Package
+
+- NuGet: `Logira.Sdk`
+- Namespace: `Logira`
+- Target framework: .NET 6+
+- Solution: `Logira.sln`
+
+## Commands
+
+```bash
+dotnet build                                  # build all projects
+dotnet test                                   # run xUnit tests
+dotnet run --project scripts/ConsumeTest      # send 80 test logs across 4 services
+dotnet pack src/Logira                        # build NuGet package
+```
+
+## Structure
+
+```
+src/Logira/
+  Logger.cs               # Logger class (IAsyncDisposable + IDisposable)
+  LoggerConfig.cs         # config record
+  LogEntry.cs             # internal log entry model
+  LogLevel.cs             # enum: Info, Warn, Error, Debug + ToValue() extension
+  RuntimeTypeConverter.cs # STJ converter for Dictionary<string, object?> metadata
+  Logira.csproj           # InternalsVisibleTo("Logira.Tests")
+scripts/ConsumeTest/
+  Program.cs              # 80 logs across 4 services using sandbox key
+tests/
+  LoggerTests.cs          # xUnit tests using CapturingLogger subclass
+example/
+  Program.cs              # minimal usage example
+```
+
+## Architecture
+
+- `Logger` implements both `IAsyncDisposable` and `IDisposable`; prefer `await using` in async code — `Dispose()` is a sync shim that runs `DisposeAsync` on the thread pool via `Task.Run`
+- `System.Threading.Timer` drives periodic flushing; each tick calls `ScheduledFlushAsync` which drains the **entire** queue (not just one batch) via `DrainQueueAsync`
+- Eager flush: `EnqueueCore` calls `FireAndForgetScheduledFlush` whenever `_queue.Count >= _batchSize`, so batches are sent before the timer fires when load is high
+- `AppDomain.CurrentDomain.ProcessExit` and `Console.CancelKeyPress` both call `FlushOnShutdown`, which runs `DisposeAsync` with a 5-second budget
+- `_lock` protects all queue reads and writes; the disposed-flag check (`Volatile.Read(ref _disposedFlag)`) lives **inside** the lock in `EnqueueCore` to close the TOCTOU race between flag-set and final drain
+- `_flushSemaphore` (count=1) serialises all concurrent flush callers; `DisposeAsync` waits up to 15 s to acquire it before the final drain
+- `SendBatchAsync` is `internal virtual` — tests subclass and override without hitting the network; `InternalsVisibleTo("Logira.Tests")` in `.csproj` exposes internals
+- HTTP via `System.Net.Http.HttpClient` with `x-api-key` request header — no external dependencies
+- JSON via `System.Text.Json` with `[JsonPropertyName]` attributes; `RuntimeTypeConverter` serialises `Dictionary<string, object?>` values using their actual runtime type so nested objects, numbers, and lists are not erased to `{}`
+
+## Public API
+
+```csharp
+// Construction
+var logger = new Logger(LoggerConfig config, HttpClient? httpClient = null);
+
+// Logging
+logger.Info(string message, Dictionary<string, object?>? metadata = null, string? traceId = null);
+logger.Warn(...);
+logger.Error(...);
+logger.Debug(...);
+logger.Custom(string level, string message, ...); // arbitrary level string, lowercased
+
+// On-demand flush — drains entire queue, waits for sends to complete
+await logger.FlushAsync();
+
+// Disposal — final drain, deregisters shutdown handlers
+await logger.DisposeAsync();   // preferred
+logger.Dispose();               // sync shim, blocks calling thread
+```
+
+## LoggerConfig validation rules
+
+| Property | Rule |
+|---|---|
+| `ApiKey` | Must match `lgr_(sandbox\|live)_[0-9a-f]{64}` |
+| `BatchSize` | 1–100 (default 20) |
+| `FlushInterval` | ≥ 100 ms (default 5 s) |
+| `Endpoint` | Non-null, non-whitespace (default `https://api.logira.com`) |
+| `MaxQueueSize` | > 0 when set, `null` = unlimited |
+| live key + `http://` endpoint | Rejected — must use `https://` |
+
+## Gotchas
+
+- `Logger` implements both `IAsyncDisposable` and `IDisposable` — always use `await using` or call `DisposeAsync()` explicitly to guarantee the final flush; `Dispose()` works but blocks the calling thread
+- `InternalsVisibleTo("Logira.Tests")` must match the test assembly name exactly
+- `FlushInterval` minimum is **100 ms** — values below this throw `ArgumentOutOfRangeException` at construction time
+- `Endpoint` must be the **base URL without a `/v1` suffix** — the SDK appends `/v1/logs/batch` itself; passing `https://api.logira.com/v1` would produce a double-prefixed path
+- `Endpoint` with trailing slashes is normalised by `TrimEnd('/')` before use; whitespace-only values throw at construction (not at send time)
+- Metadata dictionary is **shallow-copied** at enqueue time — mutations to the dictionary reference after `Info/Warn/etc` do not affect the queued entry, but mutations to mutable values inside the dictionary (e.g. a `List<string>`) do
+- `ScheduledFlushAsync` calls `DrainQueueAsync` and drains the full queue per tick, not just one batch; a timer tick that finds the queue already being drained (semaphore held) is a no-op
+- `DrainQueueAsync` exits when count reaches 0 or stops decreasing (network failure) — it does not retry with backoff; failed batches are re-prepended to the front of the queue for the next flush
+- Failed batches respect `MaxQueueSize`: only as many entries as fit below the cap are re-prepended; excess tail entries are dropped rather than exceeding the documented cap
+- `SendBatchAsync` posts to `{Endpoint}/v1/logs/batch` with `x-api-key` header; `EnsureSuccessStatusCode()` throws `HttpRequestException` on non-2xx, which `FlushOnceAsync` catches, logs to stderr, and re-prepends
+- `DisposeAsync` is idempotent — calling it multiple times is safe and will not double-send
+- `AppDomain.CurrentDomain.ProcessExit` and `Console.CancelKeyPress` are deregistered in `DisposeAsync`; failing to dispose a logger keeps it reachable until process exit (intentional: ensures final flush for leaked loggers)
+- `Environment` on `LoggerConfig` falls back to the `APP_ENV` environment variable when not set; hostname is auto-detected via `Dns.GetHostName()` with silent fallback to `null` on `SocketException`, `PlatformNotSupportedException`, or `InvalidOperationException`
+- `RuntimeTypeConverter` handles `null` metadata values explicitly (`HandleNull = true`) — omitting this causes STJ to skip the converter and write `null` before it can be intercepted

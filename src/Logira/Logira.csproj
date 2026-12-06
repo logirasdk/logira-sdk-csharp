@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFrameworks>net6.0;net8.0</TargetFrameworks>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <RootNamespace>Logira</RootNamespace>
+    <AssemblyName>Logira</AssemblyName>
+    <PackageId>Logira.Sdk</PackageId>
+    <Version>0.1.0</Version>
+    <Description>Official .NET client library for Logira</Description>
+    <Authors>Logira</Authors>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageProjectUrl>https://logira.com</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/logira/logira-sdk-csharp</RepositoryUrl>
+    <PackageTags>logging;structured-logging;logira;observability</PackageTags>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Logira.Tests" />
+  </ItemGroup>
+
+</Project>
