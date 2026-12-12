@@ -27,6 +27,7 @@ src/Logira/
   LogEntry.cs             # internal log entry model
   LogLevel.cs             # enum: Info, Warn, Error, Debug + ToValue() extension
   RuntimeTypeConverter.cs # STJ converter for Dictionary<string, object?> metadata
+  Polyfills.cs            # C# 11 required-member polyfills for .NET 6 SDK (#if !NET7_0_OR_GREATER)
   Logira.csproj           # InternalsVisibleTo("Logira.Tests")
 scripts/ConsumeTest/
   Program.cs              # 80 logs across 4 services using sandbox key
@@ -45,6 +46,8 @@ example/
 - `_lock` protects all queue reads and writes; the disposed-flag check (`Volatile.Read(ref _disposedFlag)`) lives **inside** the lock in `EnqueueCore` to close the TOCTOU race between flag-set and final drain
 - `_flushSemaphore` (count=1) serialises all concurrent flush callers; `DisposeAsync` waits up to 15 s to acquire it before the final drain
 - `SendBatchAsync` is `internal virtual` — tests subclass and override without hitting the network; `InternalsVisibleTo("Logira.Tests")` in `.csproj` exposes internals
+- `DisposeAsync` is `virtual` — required so test subclasses (e.g. `CapturingLogger`) can override it to dispose their own resources (e.g. `BatchSentSignal`) after calling `base.DisposeAsync()`
+- `JsonOptions` is `internal static` — the same `JsonSerializerOptions` instance is used by both `SendBatchAsync` and tests, so serialization tests verify the exact wire format without duplicating options
 - HTTP via `System.Net.Http.HttpClient` with `x-api-key` request header — no external dependencies
 - JSON via `System.Text.Json` with `[JsonPropertyName]` attributes; `RuntimeTypeConverter` serialises `Dictionary<string, object?>` values using their actual runtime type so nested objects, numbers, and lists are not erased to `{}`
 
@@ -59,7 +62,7 @@ logger.Info(string message, Dictionary<string, object?>? metadata = null, string
 logger.Warn(...);
 logger.Error(...);
 logger.Debug(...);
-logger.Custom(string level, string message, ...); // arbitrary level string, lowercased
+logger.Custom(string level, string message, ...); // arbitrary level string, trimmed then lowercased; max 50 chars
 
 // On-demand flush — drains entire queue, waits for sends to complete
 await logger.FlushAsync();
@@ -79,6 +82,7 @@ logger.Dispose();               // sync shim, blocks calling thread
 | `Endpoint` | Non-null, non-whitespace (default `https://api.logira.com`) |
 | `MaxQueueSize` | > 0 when set, `null` = unlimited |
 | live key + `http://` endpoint | Rejected — must use `https://` |
+| `Custom` level | Non-null, non-whitespace, ≤ 50 chars after trimming |
 
 ## Gotchas
 
@@ -96,3 +100,11 @@ logger.Dispose();               // sync shim, blocks calling thread
 - `AppDomain.CurrentDomain.ProcessExit` and `Console.CancelKeyPress` are deregistered in `DisposeAsync`; failing to dispose a logger keeps it reachable until process exit (intentional: ensures final flush for leaked loggers)
 - `Environment` on `LoggerConfig` falls back to the `APP_ENV` environment variable when not set; hostname is auto-detected via `Dns.GetHostName()` with silent fallback to `null` on `SocketException`, `PlatformNotSupportedException`, or `InvalidOperationException`
 - `RuntimeTypeConverter` handles `null` metadata values explicitly (`HandleNull = true`) — omitting this causes STJ to skip the converter and write `null` before it can be intercepted
+- `RuntimeTypeConverter.Read` is dead code for normal SDK use (the SDK never deserialises metadata); it exists to satisfy the abstract contract and returns `JsonElement` for round-trip fidelity
+- `Custom` level strings are **trimmed then lowercased** — `" ERROR "` becomes `"error"`; strings over 50 characters throw `ArgumentException` at call time
+- `MaxQueueSize < BatchSize` is allowed but logs a stderr warning at construction: the queue fills to `MaxQueueSize` before reaching the eager-flush threshold, so only timer-driven flushes fire
+- Both `FlushOnceAsync` and `FireAndForgetScheduledFlush` truncate error/exception messages to 200 characters before writing to stderr — prevents large server error bodies or deep exception chains from flooding logs
+- `DisposeAsync` timeout path (15 s semaphore budget) can race with a concurrently running `FlushAsync` that holds the semaphore: if the owned `HttpClient` is disposed before the in-flight request completes, the batch is re-prepended but never flushed — always set a finite `Timeout` on caller-supplied `HttpClient` (10 s recommended)
+- Empty string `""` is a valid message — only `null` throws `ArgumentNullException`; all four named level methods and `Custom` follow this rule
+- `Polyfills.cs` provides `RequiredMemberAttribute`, `CompilerFeatureRequiredAttribute`, and `SetsRequiredMembersAttribute` under `#if !NET7_0_OR_GREATER` — needed because the .NET 6 SDK does not inject these automatically for C# 11 `required` members; `<LangVersion>preview</LangVersion>` in the csproj opts in to C# 11 on the .NET 6 SDK
+- Test subclasses that hold `IDisposable` fields (e.g. `SemaphoreSlim`) must override `DisposeAsync`, call `await base.DisposeAsync()`, then dispose their own fields — `CapturingLogger.BatchSentSignal` follows this pattern

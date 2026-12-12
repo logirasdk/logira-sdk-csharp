@@ -11,6 +11,9 @@ internal sealed class RuntimeTypeConverter : JsonConverter<object>
 {
     public override bool HandleNull => true;
 
+    // The SDK only serialises metadata — it never deserialises JSON back into object?.
+    // This path exists solely to satisfy the abstract contract; returning a JsonElement
+    // preserves round-trip fidelity if the converter is ever reused in a read context.
     public override object? Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
         => JsonSerializer.Deserialize<JsonElement>(ref reader, options);
 

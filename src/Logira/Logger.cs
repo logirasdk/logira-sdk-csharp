@@ -10,6 +10,7 @@ namespace Logira;
 public class Logger : IAsyncDisposable, IDisposable
 {
     private const int MaxBatchSize = 100;
+    private const int MaxCustomLevelLength = 50;
     private static readonly Regex ApiKeyPattern =
         new(@"^lgr_(sandbox|live)_[0-9a-f]{64}$", RegexOptions.Compiled);
 
@@ -35,7 +36,8 @@ public class Logger : IAsyncDisposable, IDisposable
 
     // RuntimeTypeConverter ensures Dictionary<string, object?> metadata values
     // are serialised using their actual runtime type, not erased to object ({}).
-    private static readonly JsonSerializerOptions JsonOptions = new()
+    // internal so tests can verify the exact JSON output of LogEntry payloads.
+    internal static readonly JsonSerializerOptions JsonOptions = new()
     {
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
         Converters = { new RuntimeTypeConverter() }
@@ -70,6 +72,14 @@ public class Logger : IAsyncDisposable, IDisposable
         if (config.MaxQueueSize.HasValue && config.MaxQueueSize.Value < 1)
             throw new ArgumentOutOfRangeException(
                 nameof(config), "MaxQueueSize must be greater than zero when set.");
+        // If MaxQueueSize < BatchSize the queue is capped below the eager-flush threshold,
+        // so eager flushes never fire and entries are drained only by the background timer.
+        // Allow it — timer-driven flushing still works — but surface it early.
+        if (config.MaxQueueSize.HasValue && config.MaxQueueSize.Value < config.BatchSize)
+            Console.Error.WriteLine(
+                $"[logira-sdk] Warning: MaxQueueSize ({config.MaxQueueSize.Value}) is less than " +
+                $"BatchSize ({config.BatchSize}). Eager flushes will never trigger; " +
+                "entries are flushed only on the timer interval.");
 
         _endpoint = config.Endpoint.TrimEnd('/');
 
@@ -107,7 +117,7 @@ public class Logger : IAsyncDisposable, IDisposable
     public void Debug(string message, Dictionary<string, object?>? metadata = null, string? traceId = null) => Enqueue(LogLevel.Debug, message, metadata, traceId);
     public void Custom(string level, string message, Dictionary<string, object?>? metadata = null, string? traceId = null) => EnqueueRaw(level, message, metadata, traceId);
 
-    public async ValueTask DisposeAsync()
+    public virtual async ValueTask DisposeAsync()
     {
         if (Interlocked.Exchange(ref _disposedFlag, 1) != 0) return;
 
@@ -239,7 +249,9 @@ public class Logger : IAsyncDisposable, IDisposable
         }
         catch (Exception ex)
         {
-            Console.Error.WriteLine($"[logira-sdk] Flush failed ({ex.GetType().Name}): {ex.Message}");
+            var msg = ex.Message;
+            if (msg.Length > 200) msg = string.Concat(msg.AsSpan(0, 200), "…");
+            Console.Error.WriteLine($"[logira-sdk] Flush failed ({ex.GetType().Name}): {msg}");
             lock (_lock)
             {
                 // Re-prepend only as many entries as the cap allows, so a failed
@@ -275,6 +287,10 @@ public class Logger : IAsyncDisposable, IDisposable
             throw new ArgumentException("level must not be empty.", nameof(level));
         if (message is null)
             throw new ArgumentNullException(nameof(message));
+        level = level.Trim();
+        if (level.Length > MaxCustomLevelLength)
+            throw new ArgumentException(
+                $"level must be {MaxCustomLevelLength} characters or fewer.", nameof(level));
         EnqueueCore(level.ToLowerInvariant(), message, metadata, traceId);
     }
 
@@ -314,7 +330,12 @@ public class Logger : IAsyncDisposable, IDisposable
     private void FireAndForgetScheduledFlush()
     {
         _ = Task.Run(ScheduledFlushAsync).ContinueWith(
-            t => Console.Error.WriteLine($"[logira-sdk] Unexpected flush error: {t.Exception?.GetBaseException().Message}"),
+            t =>
+            {
+                var msg = t.Exception?.GetBaseException().Message ?? string.Empty;
+                if (msg.Length > 200) msg = string.Concat(msg.AsSpan(0, 200), "…");
+                Console.Error.WriteLine($"[logira-sdk] Unexpected flush error: {msg}");
+            },
             CancellationToken.None,
             TaskContinuationOptions.OnlyOnFaulted,
             TaskScheduler.Default);

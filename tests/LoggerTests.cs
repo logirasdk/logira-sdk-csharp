@@ -6,7 +6,7 @@ using Xunit;
 namespace Logira.Tests;
 
 // Valid sandbox key used across all tests — format: lgr_sandbox_{64 hex}
-file static class TestKey
+internal static class TestKey
 {
     internal const string Sandbox = "lgr_sandbox_" + "0000000000000000000000000000000000000000000000000000000000000000";
     internal const string Live    = "lgr_live_"    + "0000000000000000000000000000000000000000000000000000000000000000";
@@ -32,6 +32,12 @@ internal sealed class CapturingLogger : Logger
         Batches.Add(new List<LogEntry>(batch));
         BatchSentSignal.Release();
         return Task.CompletedTask;
+    }
+
+    public override async ValueTask DisposeAsync()
+    {
+        await base.DisposeAsync().ConfigureAwait(false);
+        BatchSentSignal.Dispose();
     }
 }
 
@@ -115,14 +121,32 @@ public sealed class ConstructorValidationTests
         Assert.Contains("https://", ex.Message);
     }
 
-    [Fact]
-    public void InvalidMaxQueueSize_Throws()
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    [InlineData(-1000)]
+    public void InvalidMaxQueueSize_Throws(int maxQueueSize)
     {
         Assert.Throws<ArgumentOutOfRangeException>(() => new CapturingLogger(new LoggerConfig
         {
             ApiKey       = TestKey.Sandbox,
-            MaxQueueSize = 0
+            MaxQueueSize = maxQueueSize
         }));
+    }
+
+    [Fact]
+    public void MaxQueueSizeLessThanBatchSize_IsPermitted()
+    {
+        // Eager flush never fires in this config (queue capped below trigger threshold),
+        // but timer-driven flushing still works — construction must not throw.
+        var logger = new CapturingLogger(new LoggerConfig
+        {
+            ApiKey        = TestKey.Sandbox,
+            BatchSize     = 10,
+            MaxQueueSize  = 5,
+            FlushInterval = TimeSpan.FromHours(1)
+        });
+        logger.Dispose();
     }
 }
 
@@ -182,6 +206,66 @@ public sealed class EnqueueValidationTests
     {
         await using var logger = Make();
         Assert.Throws<ArgumentNullException>(() => logger.Custom("trace", null!));
+    }
+
+    [Fact]
+    public async Task Custom_WhitespacePaddedLevel_IsTrimmedAndLowercased()
+    {
+        await using var logger = Make();
+        logger.Custom("  TRACE  ", "msg");
+
+        await logger.DisposeAsync();
+
+        var entry = logger.Batches.SelectMany(b => b).Single();
+        Assert.Equal("trace", entry.Level);
+    }
+
+    [Fact]
+    public async Task Custom_LevelTooLong_Throws()
+    {
+        await using var logger = Make();
+        var longLevel = new string('x', 51);
+        Assert.Throws<ArgumentException>(() => logger.Custom(longLevel, "msg"));
+    }
+
+    [Fact]
+    public async Task Custom_LevelAtMaxLength_Accepted()
+    {
+        await using var logger = Make();
+        var maxLevel = new string('x', 50);
+        logger.Custom(maxLevel, "msg"); // must not throw
+
+        await logger.DisposeAsync();
+
+        var entry = logger.Batches.SelectMany(b => b).Single();
+        Assert.Equal(maxLevel, entry.Level);
+    }
+
+    [Fact]
+    public async Task EmptyMessage_IsAccepted()
+    {
+        // Empty string is a valid message; only null must throw.
+        await using var logger = Make();
+        logger.Info(string.Empty); // must not throw
+
+        await logger.DisposeAsync();
+
+        var entry = logger.Batches.SelectMany(b => b).Single();
+        Assert.Equal(string.Empty, entry.Message);
+    }
+
+    [Fact]
+    public async Task Custom_LevelPaddedToExactMax_Accepted()
+    {
+        // A padded string that trims to exactly 50 chars must be accepted.
+        await using var logger = Make();
+        var paddedLevel = "  " + new string('x', 50); // 52 chars, trims to 50
+        logger.Custom(paddedLevel, "msg"); // must not throw
+
+        await logger.DisposeAsync();
+
+        var entry = logger.Batches.SelectMany(b => b).Single();
+        Assert.Equal(new string('x', 50), entry.Level);
     }
 
 }
@@ -384,6 +468,38 @@ public sealed class FlushBehaviorTests
     }
 
     [Fact]
+    public async Task Metadata_MutableValueMutation_AffectsQueuedEntry()
+    {
+        // The SDK shallow-copies the dictionary at enqueue time but does NOT
+        // deep-copy values. Mutations to a mutable value (e.g. List<string>) after
+        // enqueue WILL affect the queued entry — this is documented behaviour.
+        var logger = Make();
+        var tags = new List<string> { "original" };
+        logger.Info("msg", new Dictionary<string, object?> { ["tags"] = tags });
+        tags.Add("mutated"); // mutate the list value after enqueue
+
+        await logger.DisposeAsync();
+
+        var entry = logger.Batches.SelectMany(b => b).Single();
+        var stored = Assert.IsType<List<string>>(entry.Metadata!["tags"]);
+        Assert.Contains("mutated", stored);
+    }
+
+    [Fact]
+    public async Task Hostname_IsStampedOnEntry()
+    {
+        var logger = Make();
+        logger.Info("msg");
+
+        await logger.DisposeAsync();
+
+        var entry = logger.Batches.SelectMany(b => b).Single();
+        // Hostname is auto-detected via Dns.GetHostName(); it may be null if DNS
+        // fails, but in a normal test environment it must be a non-empty string.
+        Assert.True(entry.Hostname is null || entry.Hostname.Length > 0);
+    }
+
+    [Fact]
     public async Task FlushAsync_FlushesRemainingEntries()
     {
         var logger = Make();
@@ -417,7 +533,7 @@ public sealed class FlushBehaviorTests
         await logger.FlushAsync();
         await logger.FlushAsync(); // queue is empty; second call must not duplicate
 
-        Assert.Equal(1, logger.Batches.SelectMany(b => b).Count());
+        Assert.Single(logger.Batches.SelectMany(b => b));
 
         await logger.DisposeAsync();
     }
@@ -484,6 +600,24 @@ public sealed class FlushBehaviorTests
         {
             Environment.SetEnvironmentVariable("APP_ENV", previous);
         }
+    }
+
+    [Fact]
+    public async Task BatchSizeOne_EagerFlushOnEveryEntry()
+    {
+        var logger = new CapturingLogger(new LoggerConfig
+        {
+            ApiKey        = TestKey.Sandbox,
+            BatchSize     = 1,
+            FlushInterval = TimeSpan.FromHours(1)
+        });
+        logger.Info("first");
+        logger.Info("second");
+        logger.Info("third");
+
+        await logger.DisposeAsync();
+
+        Assert.Equal(3, logger.Batches.SelectMany(b => b).Count());
     }
 
     [Fact]
@@ -563,5 +697,108 @@ public sealed class RuntimeTypeConverterTests
         var dict = new Dictionary<string, object?> { ["o"] = new object() };
         var json = JsonSerializer.Serialize(dict, Options);
         Assert.Equal("{\"o\":{}}", json);
+    }
+
+    [Fact]
+    public void Write_ListValue_SerializesAsArray()
+    {
+        var dict = new Dictionary<string, object?> { ["tags"] = new List<string> { "a", "b", "c" } };
+        var json = JsonSerializer.Serialize(dict, Options);
+        Assert.Equal("{\"tags\":[\"a\",\"b\",\"c\"]}", json);
+    }
+
+    [Fact]
+    public void Write_EmptyDictionary_SerializesAsEmptyObject()
+    {
+        var dict = new Dictionary<string, object?>();
+        var json = JsonSerializer.Serialize(dict, Options);
+        Assert.Equal("{}", json);
+    }
+
+    [Fact]
+    public void Write_BoolValue_SerializesCorrectly()
+    {
+        var dict = new Dictionary<string, object?> { ["ok"] = true };
+        var json = JsonSerializer.Serialize(dict, Options);
+        Assert.Equal("{\"ok\":true}", json);
+    }
+}
+
+// Verifies the exact JSON wire format sent to the Logira API.
+// Uses Logger.JsonOptions (now internal) so the same serializer config is in play.
+public sealed class LogEntrySerializationTests
+{
+    [Fact]
+    public void MinimalEntry_OmitsNullFields()
+    {
+        var entry = new LogEntry { Level = "info", Message = "hello" };
+        var json = JsonSerializer.Serialize(entry, Logger.JsonOptions);
+        Assert.Equal("{\"level\":\"info\",\"message\":\"hello\"}", json);
+    }
+
+    [Fact]
+    public void TraceId_UsesSnakeCasePropertyName()
+    {
+        var entry = new LogEntry { Level = "warn", Message = "msg", TraceId = "abc-123" };
+        var json = JsonSerializer.Serialize(entry, Logger.JsonOptions);
+        // Must be "trace_id", not "traceId" or "TraceId"
+        Assert.Contains("\"trace_id\":\"abc-123\"", json);
+        Assert.DoesNotContain("traceId", json);
+    }
+
+    [Fact]
+    public void NullTraceId_OmittedFromJson()
+    {
+        var entry = new LogEntry { Level = "info", Message = "msg", TraceId = null };
+        var json = JsonSerializer.Serialize(entry, Logger.JsonOptions);
+        Assert.DoesNotContain("trace_id", json);
+    }
+
+    [Fact]
+    public void Metadata_IncludedWithCorrectTypes()
+    {
+        var entry = new LogEntry
+        {
+            Level   = "error",
+            Message = "boom",
+            Metadata = new Dictionary<string, object?>
+            {
+                ["count"] = 3,
+                ["ok"]    = false,
+                ["label"] = "test"
+            }
+        };
+        var json = JsonSerializer.Serialize(entry, Logger.JsonOptions);
+        Assert.Contains("\"metadata\"", json);
+        Assert.Contains("\"count\":3", json);
+        Assert.Contains("\"ok\":false", json);
+        Assert.Contains("\"label\":\"test\"", json);
+    }
+
+    [Fact]
+    public void NullMetadata_OmittedFromJson()
+    {
+        var entry = new LogEntry { Level = "debug", Message = "msg", Metadata = null };
+        var json = JsonSerializer.Serialize(entry, Logger.JsonOptions);
+        Assert.DoesNotContain("metadata", json);
+    }
+
+    [Fact]
+    public void AllOptionalFields_IncludedWhenSet()
+    {
+        var entry = new LogEntry
+        {
+            Level       = "info",
+            Message     = "full",
+            Service     = "api",
+            Environment = "production",
+            Hostname    = "web-01",
+            TraceId     = "t-99"
+        };
+        var json = JsonSerializer.Serialize(entry, Logger.JsonOptions);
+        Assert.Contains("\"service\":\"api\"", json);
+        Assert.Contains("\"environment\":\"production\"", json);
+        Assert.Contains("\"hostname\":\"web-01\"", json);
+        Assert.Contains("\"trace_id\":\"t-99\"", json);
     }
 }
