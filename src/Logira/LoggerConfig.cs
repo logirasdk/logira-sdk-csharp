@@ -13,7 +13,7 @@ public sealed class LoggerConfig
     /// Base URL of the Logira ingest API. Defaults to the production endpoint.
     /// Use <c>http://localhost:3000</c> for local development only.
     /// </summary>
-    public string Endpoint { get; init; } = "https://api.logira.com";
+    public string Endpoint { get; init; } = "https://api.logirasdk.com";
 
     /// <summary>
     /// Number of log entries to accumulate before an eager flush is triggered.

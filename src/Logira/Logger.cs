@@ -111,12 +111,22 @@ public class Logger : IAsyncDisposable, IDisposable
         _timer = new Timer(OnTimerTick, null, config.FlushInterval, config.FlushInterval);
     }
 
+    /// <summary>Enqueues an info-level log entry.</summary>
     public void Info(string message,  Dictionary<string, object?>? metadata = null, string? traceId = null) => Enqueue(LogLevel.Info,  message, metadata, traceId);
+    /// <summary>Enqueues a warn-level log entry.</summary>
     public void Warn(string message,  Dictionary<string, object?>? metadata = null, string? traceId = null) => Enqueue(LogLevel.Warn,  message, metadata, traceId);
+    /// <summary>Enqueues an error-level log entry.</summary>
     public void Error(string message, Dictionary<string, object?>? metadata = null, string? traceId = null) => Enqueue(LogLevel.Error, message, metadata, traceId);
+    /// <summary>Enqueues a debug-level log entry.</summary>
     public void Debug(string message, Dictionary<string, object?>? metadata = null, string? traceId = null) => Enqueue(LogLevel.Debug, message, metadata, traceId);
+    /// <summary>Enqueues a log entry with an arbitrary <paramref name="level"/> string (trimmed and lowercased; max 50 characters).</summary>
     public void Custom(string level, string message, Dictionary<string, object?>? metadata = null, string? traceId = null) => EnqueueRaw(level, message, metadata, traceId);
 
+    /// <summary>
+    /// Performs a final flush and releases all resources owned by this logger.
+    /// Deregisters process-exit and Ctrl+C handlers. Safe to call multiple times.
+    /// Prefer <c>await using</c> over calling this directly.
+    /// </summary>
     public virtual async ValueTask DisposeAsync()
     {
         if (Interlocked.Exchange(ref _disposedFlag, 1) != 0) return;
@@ -155,9 +165,10 @@ public class Logger : IAsyncDisposable, IDisposable
         _flushSemaphore.Dispose();
     }
 
-    // Synchronous shim for non-async callers.
-    // Runs DisposeAsync on the thread pool to avoid deadlocking sync contexts
-    // (ASP.NET Framework, WinForms, WPF). Prefer await using in async code.
+    /// <summary>
+    /// Synchronous disposal shim. Blocks the calling thread until the final flush completes.
+    /// Prefer <see cref="DisposeAsync"/> in async code to avoid blocking.
+    /// </summary>
     public void Dispose() => Task.Run(() => DisposeAsync().AsTask()).GetAwaiter().GetResult();
 
     /// <summary>

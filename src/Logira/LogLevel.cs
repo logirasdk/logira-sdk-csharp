@@ -1,10 +1,15 @@
 namespace Logira;
 
+/// <summary>The severity level of a log entry.</summary>
 public enum LogLevel
 {
+    /// <summary>Informational message.</summary>
     Info,
+    /// <summary>Warning — something unexpected but non-fatal.</summary>
     Warn,
+    /// <summary>Error — an operation failed.</summary>
     Error,
+    /// <summary>Debug — verbose diagnostic detail.</summary>
     Debug
 }
 

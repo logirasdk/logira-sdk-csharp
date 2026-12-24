@@ -5,7 +5,6 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <LangVersion>preview</LangVersion>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
-    <NoWarn>1591</NoWarn>
     <RootNamespace>Logira</RootNamespace>
     <AssemblyName>Logira</AssemblyName>
     <PackageId>Logira.Sdk</PackageId>
@@ -13,8 +12,8 @@
     <Description>Official .NET client library for Logira</Description>
     <Authors>Logira</Authors>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
-    <PackageProjectUrl>https://logira.com</PackageProjectUrl>
-    <RepositoryUrl>https://github.com/logira/logira-sdk-csharp</RepositoryUrl>
+    <PackageProjectUrl>https://logirasdk.com</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/logirasdk/logira-sdk-csharp</RepositoryUrl>
     <PackageTags>logging;structured-logging;logira;observability</PackageTags>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
   </PropertyGroup>

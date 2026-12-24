@@ -79,7 +79,7 @@ logger.Dispose();               // sync shim, blocks calling thread
 | `ApiKey` | Must match `lgr_(sandbox\|live)_[0-9a-f]{64}` |
 | `BatchSize` | 1–100 (default 20) |
 | `FlushInterval` | ≥ 100 ms (default 5 s) |
-| `Endpoint` | Non-null, non-whitespace (default `https://api.logira.com`) |
+| `Endpoint` | Non-null, non-whitespace (default `https://api.logirasdk.com`) |
 | `MaxQueueSize` | > 0 when set, `null` = unlimited |
 | live key + `http://` endpoint | Rejected — must use `https://` |
 | `Custom` level | Non-null, non-whitespace, ≤ 50 chars after trimming |
@@ -89,7 +89,7 @@ logger.Dispose();               // sync shim, blocks calling thread
 - `Logger` implements both `IAsyncDisposable` and `IDisposable` — always use `await using` or call `DisposeAsync()` explicitly to guarantee the final flush; `Dispose()` works but blocks the calling thread
 - `InternalsVisibleTo("Logira.Tests")` must match the test assembly name exactly
 - `FlushInterval` minimum is **100 ms** — values below this throw `ArgumentOutOfRangeException` at construction time
-- `Endpoint` must be the **base URL without a `/v1` suffix** — the SDK appends `/v1/logs/batch` itself; passing `https://api.logira.com/v1` would produce a double-prefixed path
+- `Endpoint` must be the **base URL without a `/v1` suffix** — the SDK appends `/v1/logs/batch` itself; passing `https://api.logirasdk.com/v1` would produce a double-prefixed path
 - `Endpoint` with trailing slashes is normalised by `TrimEnd('/')` before use; whitespace-only values throw at construction (not at send time)
 - Metadata dictionary is **shallow-copied** at enqueue time — mutations to the dictionary reference after `Info/Warn/etc` do not affect the queued entry, but mutations to mutable values inside the dictionary (e.g. a `List<string>`) do
 - `ScheduledFlushAsync` calls `DrainQueueAsync` and drains the full queue per tick, not just one batch; a timer tick that finds the queue already being drained (semaphore held) is a no-op
