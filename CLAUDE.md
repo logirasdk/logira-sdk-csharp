@@ -15,8 +15,18 @@ C#/.NET client library for the Logira logging API.
 dotnet build                                  # build all projects
 dotnet test                                   # run xUnit tests
 dotnet run --project scripts/ConsumeTest      # send 80 test logs across 4 services
-dotnet pack src/Logira                        # build NuGet package
+dotnet pack src/Logira --configuration Release  # build NuGet package
+dotnet nuget push src/Logira/bin/Release/logira-sdk-csharp.0.1.0.nupkg \
+  --api-key <NUGET_API_KEY> \
+  --source https://api.nuget.org/v3/index.json  # publish to NuGet
 ```
+
+## Publishing
+
+- Published to NuGet as `logira-sdk-csharp`
+- CI workflow at `.github/workflows/logira-sdk-csharp.yml` triggers on `v*` tags
+- Requires `NUGET_API_KEY` GitHub secret (NuGet API key scoped to `logira-sdk-csharp`)
+- To publish manually: run `dotnet nuget push` with the key above
 
 ## Structure
 
