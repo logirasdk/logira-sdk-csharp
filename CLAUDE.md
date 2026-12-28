@@ -4,7 +4,7 @@ C#/.NET client library for the Logira logging API.
 
 ## Package
 
-- NuGet: `Logira.Sdk`
+- NuGet: `logira-sdk-csharp`
 - Namespace: `Logira`
 - Target framework: .NET 6+
 - Solution: `Logira.sln`
