@@ -1,5 +1,8 @@
 namespace Logira;
 
+/// <summary>
+/// Configuration for a <see cref="Logger"/> instance.
+/// </summary>
 public sealed class LoggerConfig
 {
     /// <summary>

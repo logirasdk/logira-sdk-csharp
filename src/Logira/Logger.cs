@@ -5,6 +5,11 @@ using System.Text.RegularExpressions;
 
 namespace Logira;
 
+/// <summary>
+/// Official .NET client for the Logira logging API.
+/// Buffers log entries in memory and flushes them in batches over HTTP.
+/// Implements both <see cref="IAsyncDisposable"/> and <see cref="IDisposable"/>; prefer <c>await using</c>.
+/// </summary>
 // Not sealed: internal virtual SendBatchAsync allows test subclasses to
 // capture or simulate batches without hitting the network.
 public class Logger : IAsyncDisposable, IDisposable
