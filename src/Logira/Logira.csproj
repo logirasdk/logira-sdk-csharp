@@ -7,7 +7,7 @@
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <RootNamespace>Logira</RootNamespace>
     <AssemblyName>Logira</AssemblyName>
-    <PackageId>Logira.Sdk</PackageId>
+    <PackageId>logira-sdk-csharp</PackageId>
     <Version>0.1.0</Version>
     <Description>Official .NET client library for Logira</Description>
     <Authors>Logira</Authors>
